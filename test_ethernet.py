@@ -20,14 +20,25 @@ UNIT_IP = "192.168.50.10"
 EXCLUDED_ADAPTERS = ("tailscale", "wi-fi", "wifi", "wireless", "bluetooth", "virtual", "vmware", "vbox", "hyper-v", "vpn")
 
 
+ETHERNET_KEYWORDS = ("ethernet", "gbe", "gigabit", "asix", "lan")
+
+
 def get_ethernet_ip() -> tuple[str, str]:
     """Retourne (nom, ip) du port Ethernet physique."""
+    fallback: tuple[str, str] | None = None
     for adapter in ifaddr.get_adapters():
         name_low = adapter.nice_name.lower()
-        if "ethernet" in name_low and not any(bad in name_low for bad in EXCLUDED_ADAPTERS):
-            for ip in adapter.ips:
-                if ip.is_IPv4 and not ip.ip.startswith("127."):
-                    return adapter.nice_name, ip.ip
+        if any(bad in name_low for bad in EXCLUDED_ADAPTERS):
+            continue
+        for ip in adapter.ips:
+            if not ip.is_IPv4 or ip.ip.startswith("127."):
+                continue
+            if ip.ip == SERVER_IP:
+                return adapter.nice_name, ip.ip
+            if fallback is None and any(kw in name_low for kw in ETHERNET_KEYWORDS):
+                fallback = (adapter.nice_name, ip.ip)
+    if fallback:
+        return fallback
     print("Aucun port Ethernet physique détecté.")
     sys.exit(1)
 
