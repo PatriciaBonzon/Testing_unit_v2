@@ -1,5 +1,6 @@
 # Rapports de test générés
 reports/*.json
+reports/*.csv
 
 # Python
 __pycache__/
