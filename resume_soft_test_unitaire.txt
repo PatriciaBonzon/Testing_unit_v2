@@ -1,0 +1,178 @@
+================================================================================
+RESUME TECHNIQUE - WINDOWS-CONTROL-CM4 (CTRL_SW) POUR SCRIPT DE TEST UNITAIRE
+================================================================================
+
+1. DECOUVERTE / RESEAU EN ETHERNET
+--------------------------------------------------------------------------------
+- IP en branchement Ethernet direct (eth0) :
+  * Aucun script d'installation (installation/setup_cm4.sh, init_unit.py,
+    setup_vat_ap.sh) ne configure d'IP statique ni de serveur DHCP sur eth0.
+  * Le serveur DHCP (dnsmasq, plage 10.42.0.10 - 10.42.0.200) et l'IP statique
+    10.42.0.1/24 sont configures UNIQUEMENT sur l'interface Wi-Fi (wlan0) pour
+    le portail de maintenance AP.
+  * Par defaut (Debian / dhcpcd), eth0 est donc client DHCP (et retombe en
+    link-local 169.254.x.x s'il n'y a pas de serveur DHCP sur le PC ou le
+    switch).
+  * Note : l'IP 192.168.1.1 presente dans config.py / comm_master.py /
+    scripts/Script_auto_cycle.py correspond a l'adresse par defaut du broker
+    MQTT (en mode MULTI-UNITES), pas a une IP forcee sur eth0 par le soft.
+
+- mDNS (.local) et Hostname :
+  * Au demarrage / provisionnement (rename_hostname.sh, init_unit.py), le
+    hostname systeme (/etc/hostname et /etc/hosts) est fixe dynamiquement a :
+      VAT-<LAST4>
+    ou <LAST4> correspond aux 4 derniers caracteres hexadecimaux (en majuscules)
+    du numero de serie CM4 (/proc/cpuinfo ou
+    /sys/firmware/devicetree/base/serial-number ; fallback : VAT-0000).
+  * Si Avahi/mDNS est actif sur l'OS, l'unite est joignable en .local via :
+      VAT-<LAST4>.local  (ex: ssh vat@VAT-A1B2.local).
+  * Le meme identifiant VAT-<LAST4> sert de SSID Wi-Fi (mot de passe WPA2 :
+    VATdoors, IP AP : 10.42.0.1).
+
+- Identification de l'unite :
+  * Il n'y a PAS d'endpoint HTTP /info ni d'API REST.
+  * L'identification se fait par :
+    - Le hostname / mDNS : VAT-<LAST4> (lie au serial CM4).
+    - En SSH / local : numero de serie CM4 (/proc/cpuinfo), adresse MAC eth0,
+      ou ID logique configure (id_number dans /data/config_installation.json ou
+      /dev/shm/window.params.json).
+
+
+2. COMMUNICATION / API
+--------------------------------------------------------------------------------
+- Architecture de communication :
+  * La GUI NiceGUI (CTRL_SW/gui/gui_app.py, port 8080) sert une interface Web
+    (WebSocket NiceGUI interne), sans API HTTP/REST exploitable par un script.
+  * La GUI dialogue avec le backend (fenetre-backend.service,
+    CTRL_SW/fenetre/app.py) exclusivement via des fichiers JSON atomiques en RAM
+    (/dev/shm/) :
+      - /dev/shm/window.cmd.json    (CMD_FILE)    : commandes GUI -> Backend
+      - /dev/shm/window.tele.json   (TELE_FILE)   : telemetrie Backend -> GUI
+      - /dev/shm/window.params.json (PARAMS_FILE) : copie RAM des parametres
+  * Backend <-> C2000 MCU : UART binaire asynchrone (uart_client.py / motor_io.py).
+  * Multi-unites : MQTT (aiomqtt, port 1883, broker 192.168.1.1 par defaut).
+  * Pour automatiser depuis un script : executer le script sur la CM4 (ou via
+    SSH depuis le PC de test) en lisant/ecrivant /dev/shm/window.cmd.json et
+    /dev/shm/window.tele.json (cf. exemple existant : scripts/Script_auto_cycle.py).
+
+- Informations lisibles dans /dev/shm/window.tele.json (_publish_telemetry) :
+  * state                : etat FSM (WAITING_FOR_REFERENCE, REFERENCING,
+                           WAITING, OPENING, CLOSING, TERMINAL_CLOSING,
+                           OPENED, CLOSED, ANTIPINCH, ERROR)
+  * phase                : sous-phase courante (chaine vide hors phase speciale)
+  * pos_mm               : position encodeur en mm
+  * spd_mm_s             : vitesse en mm/s
+  * i_A                  : courant moteur en A
+  * pwm_pct              : dernier PWM envoye (%)
+  * vmot                 : tension bus moteur lue sur le C2000
+  * temperature_mosfet   : temperature MOSFET
+  * cycle                : compteur de cycles
+  * open_limit_mm        : limite d'ouverture en mm
+  * start_pos_mm         : position de reference configuree
+  * error_msg            : message d'erreur actif (chaine vide si RAS)
+  * c2000_fault          : snapshot des codes/flags de defaut C2000
+  * antipinch            : {"active": bool, "trigger_unit_id": ...}
+  * supervision          : snapshot watchdog / taches
+  * reference_diagnostic : {"checks", "network", "network_ready", "sync",
+                            "last_gui_command", "last_intent", ...}
+  * software / firmware / revision
+  * Note : la position brute du loquet (AUX_ACTUATOR_POSITION) n'est PAS
+    publiee dans window.tele.json ; elle est lue ponctuellement via UART et
+    ecrite dans les logs.
+
+
+3. REFERENCEMENT
+--------------------------------------------------------------------------------
+- Temps sans mouvement pour valider la butee (CTRL_SW/fenetre/motion.py & config.py) :
+  * Mode standard (aux_contact_3 = Disabled) :
+    Le moteur est pilote en PWM negatif (reference_pwm). La butee est
+    consideree atteinte lorsque :
+      abs(spd_mm_s) <= ref_speed_threshold_mm_s   (defaut : 1.0 mm/s)
+    pendant une duree continue de :
+      ref_still_time_s                            (defaut : 1.50 s, min 0.2 s)
+    apres le delai d'armement ref_arm_min_run_s   (defaut : 0.00 s).
+    Timeout global du referencement : reference_timeout_s (defaut : 300.0 s).
+  * Mode capteur ADC (aux_contact_3 active) :
+    La butee est detectee des que EXTERNAL_VOLTAGE >= 1.0 V (un warning est
+    logue si vitesse <= 1.0 mm/s pendant >= 5.0 s sans signal ADC).
+  * Sequence post-butee :
+    Arret PWM -> ecriture ENCODER_VALUE = ref_pos_ticks -> verification de 2
+    echantillons stables (espaces de 1 s, max 15 s) -> passage en State.CLOSED
+    -> sortie des loquets (si actives, timeout 10 s).
+
+- Comportement quand on coupe puis rallume le moteur pendant le referencement :
+  * Cas A : la coupure fait chuter la tension bus vue par le C2000 ou declenche
+    une securite materielle (BUS_UNDERVOLTAGE code 18, DRV_UVLO code 7,
+    STO_FAULT code 27, etc.) :
+    -> Politique C2000 (c2000_fault_policy.py) : Reaction.LOCKED_STOP.
+    -> Le systeme passe en State.ERROR (verrouille, runtime_motion_inhibited =
+       True). Rallumer le moteur ne suffit pas : un redemarrage complet
+       (power-cycle ou commande RESTART_SYSTEM) est obligatoire.
+  * Cas B : coupure moteur sans defaut C2000 (ex. coupure phase moteur ou
+    moteur debranche alors que le C2000 reste alimente a sa tension nominale) :
+    -> Si la coupure dure >= 1.50 s (ref_still_time_s) : la vitesse reste
+       <= 1.0 mm/s, donc le soft considere la butee atteinte et VALIDE LA FIN
+       DE REFERENCEMENT (ecrit l'encodeur, passe en CLOSED, sort les loquets).
+       Rallumer le moteur apres ces 1.50 s n'invalide pas la ref.
+    -> Si la coupure dure < 1.50 s puis qu'on rallume et que le moteur repart
+       (> 1.0 mm/s) : le timer d'immobilité est reinitialise et le
+       referencement continue normalement.
+
+
+4. COMMANDES ET ETATS (CERTITUDE POUR LE SCRIPT)
+--------------------------------------------------------------------------------
+- Savoir avec certitude que le referencement est termine :
+  * Dans /dev/shm/window.tele.json :
+    - state == "CLOSED" (apres etre passe par "REFERENCING")
+    - phase == ""
+    - error_msg == "" et c2000_fault sans blocage
+    (Attention : si un loquet est active, attendre que state soit "CLOSED" ET
+    que la sortie loquet de fin de ref n'ait pas bascule en ERROR dans les 10 s.)
+  * Dans les logs :
+    - "[MOTION] Référencement OK -> CLOSED" (niveau DEBUG)
+    - "[RUNTIME] STATE=CLOSED ..." (niveau INFO)
+
+- Savoir avec certitude que l'ordre OPEN / CLOSE a bien ete recu :
+  * Ecriture dans /dev/shm/window.cmd.json (via fichier .tmp + replace atomique) :
+    {"cmd": "OPEN", "ts": <timestamp_ms>}  (ou "CLOSE", "STOP", "REFERENCING")
+  * Dans /dev/shm/window.tele.json :
+    - reference_diagnostic["last_gui_command"] == "OPEN" (ou "CLOSE")
+    - state passe a "OPENING" (pour OPEN) ou "CLOSING" / "TERMINAL_CLOSING"
+      (pour CLOSE).
+    (Note : si state == "ERROR" ou "ANTIPINCH", ou si une inhibition est active,
+    la commande de mouvement est ignoree/refusee.)
+  * Dans les logs (logger "Lifecycle" / runtime) :
+    - "[RUNTIME] COMMANDE - Réception de la commande : OPEN" (ou CLOSE)
+    - "[RUNTIME] OPEN" (ou "[RUNTIME] CLOSE")
+
+
+5. VERIFICATION DU LOQUET
+--------------------------------------------------------------------------------
+- Loquet motorise RS-485 (MightyZap) :
+  * Verification AUTOMATIQUE par capteur de position interne de l'actuateur,
+    lu via le C2000 (motor.read_pos_latch(addr) -> registre UART
+    AUX_ACTUATOR_POSITION) :
+    - Extension (fin de referencement ou TERMINAL_CLOSING) :
+      Le backend lit read_pos_latch() en boucle (timeout 10.0 s) et verifie
+      que abs(pos - _latch_pos_open) <= 50.0 (valeurs registre, ~0.4 mm).
+      En cas d'echec/timeout : passage en ERROR (ErrorType.HARDWARE, CRITICAL,
+      "Referencing latch timeout: latch not confirmed" ou
+      "TERMINAL_CLOSING timeout: latch not confirmed").
+    - Retractation (avant une commande OPEN) :
+      Le backend lit read_pos_latch() et verifie que
+      abs(pos - _latch_pos_clos) <= 10.0 (renvoi de consigne toutes les 2 s
+      si non atteint, erreur hardware au timeout).
+  * Les valeurs lues sont tracees dans les logs :
+      "[LOQUET] Position lue (valeur registre)=... ; adresse=..."
+      "[FSM] Latch 1 read: ... (target close: ..., diff: ...)"
+
+- Loquet de type Relais (RELAY sur Guillotine ou relais auxiliaire) :
+  * AUCUN capteur de retour lu par l'unite : le soft pilote la sortie relais
+    et met a jour son etat interne (_latch_open_1 / _latch_open_2) apres
+    temporisation. La verification physique reste donc visuelle / externe.
+
+- Validation operateur :
+  * Il n'y a pas de message bloquant a l'ecran demandant a l'operateur de
+    valider visuellement le loquet. (L'onglet SETTINGS propose uniquement des
+    boutons de test manuel "Test Relay Latch 1/2" -> TOGGLE_LATCH_1/2.)
+================================================================================

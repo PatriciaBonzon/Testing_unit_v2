@@ -1,0 +1,12 @@
+# Rapports de test générés
+reports/*.json
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Fichiers temporaires Word / Excel
+~$*.docx
+~$*.xlsx

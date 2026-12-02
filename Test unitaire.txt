@@ -1,0 +1,17 @@
+Test unitaire:
+
+- brancher
+- détecter la bonne unite
+- utilisé un relais pour simuler le bouton de fermeture
+- Faire le référencement (utiliser un relais pour couper le moteur, fin de ref puis rallumer le moteur)
+- Vérifier que le loquet s'étended
+- utilisé un troisième relais pour l'ouverture. (le loquet doit se rétracté)
+
+Matériel:
+- 3 Relais
+- un loquet
+- un bouton de démarrage (ou pas seulons le programme)
+- l'unité testé
+- un moteur/encodeur
+- cable éthernet
+
